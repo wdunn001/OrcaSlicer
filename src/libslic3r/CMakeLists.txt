@@ -311,6 +311,8 @@ set(lisbslic3r_sources
     GCode/FanMover.hpp
     GCode/FiberStrandEmitter.cpp
     GCode/FiberStrandEmitter.hpp
+    GCode/FiberGCodeCheck.cpp
+    GCode/FiberGCodeCheck.hpp
     GCode/FibreSeekGCode.cpp
     GCode/FibreSeekGCode.hpp
     GCode/GCodeProcessor.cpp
