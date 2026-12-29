@@ -23,6 +23,9 @@
 	"filament_diameter": [
 		"1.75"
 	],
+	"filament_flow_ratio": [
+		"0.8"
+	],
 	"filament_max_volumetric_speed": [
 		"15"
 	],

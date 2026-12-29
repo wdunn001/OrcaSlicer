@@ -11,8 +11,8 @@
 	"line_width": "0.45",
 	"sparse_infill_density": "10%",
 	"sparse_infill_pattern": "rectilinear",
-	"sparse_infill_line_width": "0.8",
-	"sparse_infill_speed": "15",
+	"sparse_infill_line_width": "0.45",
+	"sparse_infill_speed": "100",
 	"initial_layer_line_width": "0.42",
 	"initial_layer_print_height": "0.2",
 	"wall_loops": "2",
@@ -35,7 +35,8 @@
 	"compatible_printers": [
 		"FibreSeek 3 (0.4 nozzle)"
 	],
-	"sparse_infill_filament_id": "1",
+	"sparse_infill_filament_id": "2",
+	"fiber_perimeters": "1",
 	"outer_wall_filament_id": "2",
 	"inner_wall_filament_id": "2",
 	"internal_solid_filament_id": "2",
