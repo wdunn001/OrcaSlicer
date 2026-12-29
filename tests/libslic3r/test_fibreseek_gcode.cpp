@@ -2,10 +2,9 @@
 #include <catch2/matchers/catch_matchers.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include "libslic3r/Exception.hpp"
 #include "libslic3r/GCode/FibreSeekGCode.hpp"
 
-#include <cmath>
-#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -55,8 +54,8 @@ std::string join_lines(const std::vector<std::string> &lines)
     return out;
 }
 
-// Minimal Klipper-flavored G-code shaped like OrcaSlicer output:
-// fiber on T0, plastic on T1, two layers, arc + fan commands.
+// Minimal Klipper-flavored G-code shaped like OrcaSlicer output: plastic on T1, two layers, a visit to the
+// fiber tool T0 that lays nothing, arc + fan commands.
 std::string sample_gcode()
 {
     return
@@ -76,9 +75,6 @@ std::string sample_gcode()
         ";TYPE:Sparse infill\n"
         "T0\n"
         "G0 X2 Y2 F3000\n"
-        "G1 E0.5 F1200\n"
-        "G1 X8 Y2 E0.3 F600\n"
-        "G1 X8 Y8 E0.3 F600\n"
         "G1 E-0.8 F2400\n"
         ";TYPE:Inner wall\n"
         "T1\n"
@@ -134,85 +130,71 @@ TEST_CASE("FibreSeek transformer rewrites layer tags and feature sections", "[Fi
     CHECK(any_line_starts_with(lines, "; Inset XP end"));
     CHECK(any_line_starts_with(lines, "; Inset 0 start"));
     CHECK(any_line_starts_with(lines, "; Inset 0 end"));
-    CHECK(any_line_starts_with(lines, "; Fiber infill start"));
-    CHECK(any_line_starts_with(lines, "; Fiber infill end"));
     CHECK(any_line_starts_with(lines, "; Skirt start"));
     CHECK(any_line_starts_with(lines, "; Skirt end"));
 }
 
-TEST_CASE("FibreSeek transformer replaces E with U and V on the fiber tool only", "[FibreSeekGCode]")
+TEST_CASE("Extruding with the fiber tool is refused", "[FibreSeekGCode]")
 {
+    // A right angle on layer 1.0 whose moves carry no Z word, as OrcaSlicer writes them.
+    const std::string corner = ";LAYER_CHANGE\n;Z:1\n;HEIGHT:0.2\n;TYPE:Sparse infill\n"
+                               "G1 Z1 F600\nG0 X100 Y100 F3000\n"
+                               "G1 X140 Y100 E2 F600\nG1 X140 Y140 E2 F600\n";
     FibreSeekOptions options;
-    options.fiber_per_mm = 1.0;
-    options.matrix_ratio = 0.05;
-    const std::vector<std::string> lines = split_lines(fibreseek_transform_gcode(sample_gcode(), options));
-
-    // Fiber section is bounded by M1001 and M1002.
-    CHECK(count_lines_starting_with(lines, "M1001 L") == 1);
-    CHECK(count_lines_starting_with(lines, "M1002") == 1);
-    CHECK(count_lines_starting_with(lines, "M2800") == 1);
-
-    // Two 6 mm fiber moves plus the 55 mm restart feed: floor(55 + 12) = 67.
-    CHECK(any_line_starts_with(lines, "M1001 L67"));
-    CHECK(any_line_starts_with(lines, "G1 F1200 U55 ; Extrude restart"));
-    CHECK(any_line_starts_with(lines, "G1 F600 V4 ; Extrude restart"));
-
-    bool found_fiber_move = false;
-    for (const std::string &l : lines) {
-        if (l.rfind("G1 X8 Y8 V0.3 U6 P0.05", 0) == 0) {
-            found_fiber_move = true;
-            CHECK_THAT(l, !Catch::Matchers::ContainsSubstring(" E"));
-        }
+    std::string      input;
+    SECTION("after a tool change") { input = "G90\nM83\nT1\nT0\n" + corner; }
+    SECTION("with absolute extrusion") { input = "G90\nM82\nG92 E0\nT0\n" + corner; }
+    SECTION("without any tool command when it is the initial tool")
+    {
+        options.initial_tool = 0;
+        input                = "G90\nM83\n" + corner;
     }
-    CHECK(found_fiber_move);
+    SECTION("while standing still") { input = "G90\nM83\nT0\nG1 E5 F600\n"; }
+    SECTION("along an arc") { input = "G90\nM83\nT0\nG0 X0 Y0 Z1\nG3 X10 Y0 I5 J0 E1\n"; }
 
-    // Plastic move keeps E and has no U/V words.
-    bool found_plastic_move = false;
-    for (const std::string &l : lines) {
-        if (l.rfind("G1 X0 Y10 E0.2", 0) == 0) {
-            found_plastic_move = true;
-            CHECK_THAT(l, !Catch::Matchers::ContainsSubstring(" U"));
-            CHECK_THAT(l, !Catch::Matchers::ContainsSubstring(" V"));
-        }
+    std::string output;
+    bool        refused = false;
+    try {
+        output = fibreseek_transform_gcode(input, options);
+    } catch (const SlicingError &) {
+        refused = true;
     }
-    CHECK(found_plastic_move);
+    INFO(output);
+    CHECK(refused);
+    // If anything is written, it must not send the nozzle down into the printed part.
+    CHECK_THAT(output, !Catch::Matchers::ContainsSubstring(" Z0"));
 }
 
-TEST_CASE("FibreSeek transformer emits the canonical cut sequence after every fiber segment", "[FibreSeekGCode]")
+TEST_CASE("Selecting the fiber tool without extruding writes no fiber commands", "[FibreSeekGCode]")
 {
-    FibreSeekOptions options;
-    options.tail_length = 54.8;
-    options.retract_length = 1.0;
-    const std::vector<std::string> lines = split_lines(fibreseek_transform_gcode(sample_gcode(), options));
+    const std::string output = fibreseek_transform_gcode(sample_gcode(), FibreSeekOptions{});
 
-    const std::vector<std::string> expected = {
-        "; Start to cut",
-        "M2800",
-        "M400",
-        ";CUT DISTANCE 54.8",
-        "; Cutting completed.",
-        "G1 F600 V-1 ; Retract",
-        "M1002",
-    };
-    size_t at = 0;
-    for (size_t i = 0; i < lines.size() && at < expected.size(); ++ i) {
-        if (lines[i] == expected[at])
-            ++ at;
+    for (const char *token : {" U", " V", "M1001", "M1002", "M2800", "SET_EXTRUDER_MODE", " Z0"}) {
+        INFO(token);
+        CHECK_THAT(output, !Catch::Matchers::ContainsSubstring(token));
     }
-    CHECK(at == expected.size());
+    // Plastic moves keep their E word.
+    CHECK_THAT(output, Catch::Matchers::ContainsSubstring("G1 X0 Y10 E0.2"));
 }
 
-TEST_CASE("FibreSeek transformer wraps tool changes with retract and brush macros", "[FibreSeekGCode]")
+TEST_CASE("A wiping move with the fiber tool keeps its motion and loses its retraction", "[FibreSeekGCode]")
+{
+    const std::vector<std::string> lines = split_lines(
+        fibreseek_transform_gcode("G90\nM83\nT0\nG0 X0 Y0 Z1 F3000\nG1 X5 Y2 E-0.8 F600\n", FibreSeekOptions{}));
+
+    REQUIRE(!lines.empty());
+    CHECK(lines.back() == "G1 X5 Y2 F600");
+}
+
+TEST_CASE("FibreSeek transformer wraps tool changes with brush macros", "[FibreSeekGCode]")
 {
     FibreSeekOptions options;
-    options.toolchange_retract_length = 4.0;
     const std::vector<std::string> lines = split_lines(fibreseek_transform_gcode(sample_gcode(), options));
     const std::string body = join_lines(lines);
 
     CHECK(any_line_starts_with(lines, "; Start change extruder"));
     CHECK(any_line_starts_with(lines, "; End change extruder"));
     CHECK(any_line_starts_with(lines, "T1 ; switch extruder type to:PLASTIC"));
-    CHECK(any_line_starts_with(lines, "G1 F600 V-4 ; Retract"));
     CHECK(any_line_starts_with(lines, "MOVE_TO_BRUSH_STATION"));
     CHECK(any_line_starts_with(lines, "CLEAN_NOZZLE"));
     CHECK(any_line_starts_with(lines, "MOVE_OUT_BRUSH_STATION"));
@@ -225,38 +207,6 @@ TEST_CASE("FibreSeek transformer wraps tool changes with retract and brush macro
     CHECK(count_lines_starting_with(lines, "; End change extruder") == 3);
     CHECK(any_line_starts_with(lines, "T0 ; switch extruder type to:FIBER"));
     CHECK_THAT(body, Catch::Matchers::ContainsSubstring("FIBER"));
-}
-
-TEST_CASE("FibreSeek transformer keeps pass-through lines in order inside a fiber segment", "[FibreSeekGCode]")
-{
-    FibreSeekOptions options;
-    const std::string input =
-        "G90\nM83\nT1\n;LAYER_CHANGE\n;Z:0.2\n;HEIGHT:0.2\n;TYPE:Sparse infill\n"
-        "T0\nG0 X0 Y0 F3000\nG1 X5 Y0 E0.2 F600\nM106 S128\nG1 X5 Y5 E0.2 F600\n"
-        "G1 E-0.8 F2400\nT1\n";
-    const std::vector<std::string> lines = split_lines(fibreseek_transform_gcode(input, options));
-
-    size_t open = 0, move1 = 0, fan = 0, move2 = 0, cut = 0;
-    for (size_t i = 0; i < lines.size(); ++ i) {
-        if (lines[i].rfind("M1001 L", 0) == 0 && open == 0) open = i + 1;
-        if (lines[i].rfind("G1 X5 Y0 V", 0) == 0 && move1 == 0) move1 = i + 1;
-        if (lines[i] == "M106 P1 S128") fan = i + 1;
-        if (lines[i].rfind("G1 X5 Y5 V", 0) == 0) move2 = i + 1;
-        if (lines[i] == "; Start to cut") cut = i + 1;
-    }
-    REQUIRE(open > 0);
-    REQUIRE(move1 > 0);
-    REQUIRE(fan > 0);
-    REQUIRE(move2 > 0);
-    REQUIRE(cut > 0);
-    CHECK(open < move1);
-    CHECK(move1 < fan);
-    CHECK(fan < move2);
-    CHECK(move2 < cut);
-    for (const std::string &l : lines) {
-        if (l.rfind("G1 X", 0) == 0 && l.find(" V") != std::string::npos && l.find(" U") != std::string::npos)
-            CHECK_THAT(l, !Catch::Matchers::ContainsSubstring("F7000"));
-    }
 }
 
 TEST_CASE("FibreSeek transformer remaps fans to M106 P ports", "[FibreSeekGCode]")
@@ -274,7 +224,7 @@ TEST_CASE("FibreSeek transformer remaps fans to M106 P ports", "[FibreSeekGCode]
     CHECK(count_lines_starting_with(lines, "M106 S") == 0);
 }
 
-TEST_CASE("FibreSeek transformer linearizes arcs into G1 moves and never emits negative U", "[FibreSeekGCode]")
+TEST_CASE("FibreSeek transformer linearizes arcs into G1 moves", "[FibreSeekGCode]")
 {
     FibreSeekOptions options;
     options.arc_tolerance = 0.005;
@@ -288,74 +238,14 @@ TEST_CASE("FibreSeek transformer linearizes arcs into G1 moves and never emits n
         if (l.rfind("G1 ", 0) == 0)
             ++ g1_moves;
     CHECK(g1_moves > 20);
-
-    for (const std::string &l : lines) {
-        const size_t u = l.find(" U-");
-        CHECK(u == std::string::npos);
-    }
 }
 
-TEST_CASE("FibreSeek transformer respects the configured fiber tool and matrix ratio", "[FibreSeekGCode]")
+TEST_CASE("The configured fiber tool decides which tool may extrude", "[FibreSeekGCode]")
 {
     FibreSeekOptions options;
-    options.fiber_tool = 1;
-    options.matrix_ratio = 0.034;
-    const std::string input =
-        "G90\nM83\nT1\n;LAYER_CHANGE\n;Z:0.2\n;HEIGHT:0.2\n;TYPE:Outer wall\n"
-        "G0 X0 Y0 F3000\nG1 X5 Y0 E0.2 F600\nG1 E-0.8 F2400\nT0\nG1 X0 Y0 E0.5\n";
-    const std::vector<std::string> lines = split_lines(fibreseek_transform_gcode(input, options));
+    options.fiber_tool      = 1;
+    const std::string plastic = "G90\nM83\nT0\nG0 X0 Y0 F3000\nG1 X5 Y0 E0.2 F600\n";
 
-    CHECK(any_line_starts_with(lines, "T1 ; switch extruder type to:FIBER"));
-    CHECK(any_line_starts_with(lines, "M1001 L60"));
-    bool found = false;
-    for (const std::string &l : lines) {
-        if (l.rfind("G1 X5 Y0 V0.17 U5 P0.034", 0) == 0)
-            found = true;
-    }
-    CHECK(found);
-    // T0 is the plastic tool now, its move keeps E.
-    bool plastic = false;
-    for (const std::string &l : lines) {
-        if (l.rfind("G1 X0 Y0 E0.5", 0) == 0)
-            plastic = true;
-    }
-    CHECK(plastic);
-}
-
-TEST_CASE("FibreSeek transformer blends sharp fiber corners into chorded fillets", "[FibreSeekGCode]")
-{
-    FibreSeekOptions options;
-    options.fiber_tool = 0;
-    options.min_arc_radius = 4.0;
-    options.max_arc_segment_length = 2.0;   // forces several chords per fillet
-    // Lead-in travel mirrors real slicer output: a fiber segment never starts
-    // cold at a sharp corner, so the underflow guard at i == 0 stays correct.
-    const std::string input =
-        "T0\n"
-        ";TYPE:External perimeter\n"
-        "G1 X-5 Y0 E1 F600\n"
-        "G1 X0 Y0 E1 F600\n"
-        "G1 X10 Y0 E2 F600\n"
-        "G1 X10 Y10 E3 F600\n"
-        "G1 X0 Y10 E4 F600\n";
-    const std::vector<std::string> lines = split_lines(fibreseek_transform_gcode(input, options));    INFO(join_lines(lines));
-
-    // The raw right-angle vertex at (10, 0) is gone: replaced by the trim point
-    // before it and chord moves after it, never emitted verbatim again.
-    CHECK(count_lines_starting_with(lines, "G1 X10 Y0 ") == 0);
-    CHECK(any_line_starts_with(lines, "G1 X6 Y0"));   // t = R * tan(45deg) = 4 mm trim
-    CHECK(any_line_starts_with(lines, "; Fiber infill start"));
-    CHECK(any_line_starts_with(lines, "M1001 L"));
-    // Chord structure exists: emitted vertices fall strictly between the trim
-    // point and the far face, proving fillet approximation replaced the corner.
-    int interior_vertices = 0;
-    for (const std::string &l : lines) {
-        if (l.rfind("G1 X", 0) != 0)
-            continue;
-        double x = 0.0, y = 0.0;
-        sscanf(l.c_str(), "G1 X%lf Y%lf", &x, &y);
-        if (x > 6.001 && x < 9.999 && y > -0.001 && y < 3.999)
-            ++interior_vertices;
-    }
-    CHECK(interior_vertices >= 1);
+    CHECK_THAT(fibreseek_transform_gcode(plastic, options), Catch::Matchers::ContainsSubstring("G1 X5 Y0 E0.2 F600"));
+    CHECK_THROWS_AS(fibreseek_transform_gcode(plastic + "T1\nG1 X0 Y0 E0.2\n", options), SlicingError);
 }
