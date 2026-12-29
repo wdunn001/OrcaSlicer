@@ -171,8 +171,12 @@ private:
             stops.push_back(segment.end);
         // Points of the path come first, so that a zone border next to one is dropped and not the point itself.
         std::vector<double> borders;
+        // The nozzle gives up its longer lead close to the end. A stop there would leave a move too short for that,
+        // which the nozzle would travel backwards.
+        const double last_border = m_length - 2. * m_settings.contact_radius_after_cut + m_settings.contact_radius - SNAP_DISTANCE;
         for (const SlowZone &zone : zones)
-            borders.push_back(zone.end);
+            if (zone.end < last_border)
+                borders.push_back(zone.end);
         add_stops(stops, borders);
 
         // Full-speed stretches before the cut, fed with less fiber at their beginning.
