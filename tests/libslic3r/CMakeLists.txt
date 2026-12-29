@@ -42,6 +42,7 @@ add_executable(${_TEST_NAME}_tests
     test_gcodereader.cpp
     # The emitter is a pure function of one strand; no Print is involved.
     test_fiber_gcode_check.cpp
+    test_fiber_perimeters.cpp
     test_fiber_strand_emitter.cpp
     test_fibreseek_gcode.cpp
     test_toolordering_nozzle_group.cpp

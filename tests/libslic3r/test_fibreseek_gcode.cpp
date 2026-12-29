@@ -212,7 +212,6 @@ TEST_CASE("FibreSeek transformer wraps tool changes with brush macros", "[FibreS
 TEST_CASE("FibreSeek transformer remaps fans to M106 P ports", "[FibreSeekGCode]")
 {
     FibreSeekOptions options;
-    options.part_fan_port = 1;
     const std::string output = fibreseek_transform_gcode(sample_gcode(), options);
     const std::vector<std::string> lines = split_lines(output);
 
@@ -240,12 +239,105 @@ TEST_CASE("FibreSeek transformer linearizes arcs into G1 moves", "[FibreSeekGCod
     CHECK(g1_moves > 20);
 }
 
-TEST_CASE("The configured fiber tool decides which tool may extrude", "[FibreSeekGCode]")
+TEST_CASE("The first tool lays fiber and the second one prints plastic", "[FibreSeekGCode]")
 {
-    FibreSeekOptions options;
-    options.fiber_tool      = 1;
-    const std::string plastic = "G90\nM83\nT0\nG0 X0 Y0 F3000\nG1 X5 Y0 E0.2 F600\n";
+    const std::string plastic = "G90\nM83\nT1\nG0 X0 Y0 F3000\nG1 X5 Y0 E0.2 F600\n";
 
-    CHECK_THAT(fibreseek_transform_gcode(plastic, options), Catch::Matchers::ContainsSubstring("G1 X5 Y0 E0.2 F600"));
-    CHECK_THROWS_AS(fibreseek_transform_gcode(plastic + "T1\nG1 X0 Y0 E0.2\n", options), SlicingError);
+    CHECK_THAT(fibreseek_transform_gcode(plastic, {}), Catch::Matchers::ContainsSubstring("G1 X5 Y0 E0.2 F600"));
+    CHECK_THROWS_AS(fibreseek_transform_gcode(plastic + "T0\nG1 X0 Y0 E0.2\n", {}), SlicingError);
+    CHECK_THROWS_AS(fibreseek_transform_gcode(plastic + "T2\n", {}), SlicingError);
+    CHECK_THROWS_AS(fibreseek_transform_gcode(plastic + "G1 X9 U4 V0.2 P0.05\n", {}), SlicingError);
+}
+
+namespace {
+
+// The commands from the first to the last line of the tool change that selects `tool` for the `nth` time.
+std::vector<std::string> tool_change(const std::string &gcode, const std::string &tool, int nth = 1)
+{
+    std::vector<std::string> commands;
+    bool                     inside = false;
+    for (const std::string &line : split_lines(gcode)) {
+        if (line == "; Start change extruder") {
+            inside = true;
+            commands.clear();
+        } else if (line == "; End change extruder") {
+            inside = false;
+            for (const std::string &command : commands)
+                if (command == tool && --nth == 0)
+                    return commands;
+        } else if (inside)
+            commands.push_back(line.substr(0, line.find(" ;")));
+    }
+    return {};
+}
+
+// Plastic at Z 1, a strand, and plastic on the next layer.
+const std::string FIBER_EXCURSION = "G90\nM83\nG0 Z10 F900\nT1\nM106 S255\nG1 X10 Y10 F30000\nG1 Z1 F600\n"
+                                    "G1 X50 E2 F3000\n"
+                                    "T0\nG0 Z2 F600\nG0 X29 Y0 F30000\nM1001 L100\nG1 F1500 U55\nG0 X30 Z1 F30000\nG1 F600 V5\n"
+                                    "G1 X31.2 V0.06 U1.2 P0.05 F180\nM1002\n"
+                                    "T1\nG0 X50 Y10 F30000\nG0 Z1 F600\nG1 F3000\n"
+                                    "G1 Z1.2\nG1 X20 Y20\nG1 X60 E2\n";
+
+} // namespace
+
+// The expected commands are those Rocket Slicer writes for the same change.
+TEST_CASE("Tool changes follow the order of the vendor's slicer", "[FibreSeekGCode]")
+{
+    using Lines = std::vector<std::string>;
+    const std::string gcode = fibreseek_transform_gcode(FIBER_EXCURSION, {});
+
+    SECTION("to plastic at the start")
+    {
+        CHECK(tool_change(gcode, "T1") == Lines{"M400", "M109 S240 T1", "T1", "MOVE_TO_BRUSH_STATION", "CLEAN_NOZZLE", "MOVE_OUT_BRUSH_STATION"});
+    }
+    SECTION("to fiber at the start")
+    {
+        CHECK(tool_change(fibreseek_transform_gcode("G90\nM83\nT0\n", {}), "T0") ==
+              Lines{"M400", "M104 S150 T1", "M106 P1 S255", "M109 S270 T0", "M106 P1 S0", "T0", "MOVE_TO_BRUSH_STATION", "CLEAN_NOZZLE",
+                    "MOVE_OUT_BRUSH_STATION"});
+    }
+    SECTION("from plastic to fiber")
+    {
+        CHECK(tool_change(gcode, "T0") == Lines{"M400", "M104 S270 T0", "M104 S150 T1", "M106 P1 S255", "G1 F900 E-5", "G0 Z6 F600",
+                                                "MOVE_TO_BRUSH_STATION", "CLEAN_NOZZLE", "MOVE_OUT_BRUSH_STATION", "T0", "M106 P2 S255",
+                                                "M109 S270 T0", "M106 P1 S0"});
+    }
+    SECTION("from fiber to plastic")
+    {
+        CHECK(tool_change(gcode, "T1", 2) == Lines{"M400", "M104 S240 T1", "M104 S100 T0", "G1 F600 V-4", "G0 Z6 F600", "T1", "M106 P1 S255",
+                                                   "MOVE_TO_BRUSH_STATION", "M109 S240 T1", "CLEAN_NOZZLE", "MOVE_OUT_BRUSH_STATION",
+                                                   "M106 P2 S0"});
+    }
+}
+
+TEST_CASE("After a tool change the nozzle travels before it goes down", "[FibreSeekGCode]")
+{
+    const std::string gcode = fibreseek_transform_gcode(FIBER_EXCURSION, {});
+    const std::string end   = "; End change extruder\n";
+
+    CHECK_THAT(gcode, Catch::Matchers::ContainsSubstring(end + "G0 X29 Y0 F30000\nG0 Z2 F600\nM1001 L100\nG1 F1500 U55\n"));
+    // The plastic pulled back is restored right before it is needed, and the speed set before is valid again.
+    CHECK_THAT(gcode, Catch::Matchers::ContainsSubstring(end + "G0 X50 Y10 F30000\nG1 F3000\nG1 X20 Y20 F3000\nG0 Z1.2 F600\nG1 F900 E5\n"
+                                                               "G1 X60 E2 F3000\n"));
+}
+
+TEST_CASE("The part cooling fan gets its speed back after a fiber strand", "[FibreSeekGCode]")
+{
+    std::string input = FIBER_EXCURSION;
+    input.replace(input.find("S255"), 4, "S102");
+    const std::vector<std::string> change = tool_change(fibreseek_transform_gcode(input, {}), "T1", 2);
+    REQUIRE(!change.empty());
+    CHECK(change.back() == "M106 P1 S102");
+}
+
+TEST_CASE("Fiber G-code passes the layer filters unseen", "[FibreSeekGCode]")
+{
+    const std::string fiber  = "T0\n;TYPE:Fiber wall\nG1 X1 U5 V0.2 P0.04 F180\nT1\n";
+    const std::string hidden = hide_fiber_gcode(fiber);
+    for (const std::string &line : split_lines(hidden))
+        CHECK(line.front() == ';');
+    CHECK_THAT(hidden, !Catch::Matchers::ContainsSubstring(";TYPE:"));
+    CHECK(reveal_fiber_gcode("G1 X0 E1 F1200\n" + hidden + "G1 X2 E1\n") == "G1 X0 E1 F1200\n" + fiber + "G1 F1200\nG1 X2 E1\n");
+    CHECK(reveal_fiber_gcode("G1 X0 E1 F1200\n") == "G1 X0 E1 F1200\n");
 }

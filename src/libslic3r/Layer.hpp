@@ -85,6 +85,10 @@ public:
     // (this collection contains only ExtrusionEntityCollection objects)
     ExtrusionEntityCollection   perimeters;
 
+    // Loops of continuous fiber inside the walls, in the order they are laid. The last point repeats the first one.
+    // Their area is taken out of the fill areas above.
+    Polylines                   fiber_strands;
+
     // ordered collection of extrusion paths to fill surfaces
     // (this collection contains only ExtrusionEntityCollection objects)
     ExtrusionEntityCollection   fills;
@@ -215,6 +219,8 @@ public:
     // True if any region on this layer is in spiral vase mode (global or per-height-range).
     bool                    any_spiral_vase_active() const;
     void                    make_perimeters();
+    // Lay continuous fiber inside the walls and take its area out of the infill. Called after make_perimeters().
+    void                    make_fiber_perimeters();
     // Phony version of make_fills() without parameters for Perl integration only.
     void                    make_fills() { this->make_fills(nullptr); }
     void                    make_fills(const FillAdaptive::RegionOctrees* fill_octrees, FillLightning::Generator* lightning_generator = nullptr);

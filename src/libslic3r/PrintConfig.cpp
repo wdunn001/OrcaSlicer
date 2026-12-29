@@ -5803,83 +5803,78 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionBool(false));
 
-    // FibreSeek 3 continuous-fiber printer dialect.
-    def = this->add("fibreseek_fiber_tool", coInt);
-    def->label = L("FibreSeek fiber tool index");
-    def->tooltip = L("Extruder index of the continuous-fiber (CFC) toolhead. Its extrusion moves are emitted with U/V instead of E.");
-    def->category = L("FibreSeek Fiber Injection");
-    def->mode = comSimple;
-    def->set_default_value(new ConfigOptionInt(0));
-
-    def = this->add("fibreseek_fiber_per_mm", coFloat);
-    def->label = L("FibreSeek fiber feed per mm");
-    def->tooltip = L("Millimeters of fiber fed per millimeter of toolpath (U per path length).");
-    def->category = L("FibreSeek Fiber Injection");
-    def->mode = comSimple;
-    def->set_default_value(new ConfigOptionFloat(1.0));
-
-    def = this->add("fibreseek_matrix_ratio", coFloat);
-    def->label = L("FibreSeek matrix ratio (P)");
-    def->tooltip = L("Matrix feed per fiber feed (the P word on fiber moves). V = U * P.");
-    def->category = L("FibreSeek Fiber Injection");
-    def->mode = comSimple;
-    def->set_default_value(new ConfigOptionFloat(0.034));
-
-    def = this->add("fibreseek_tail_length", coFloat);
-    def->label = L("FibreSeek cut tail length");
-    def->tooltip = L("Length reported by the CUT DISTANCE comment after the cutter fires.");
-    def->category = L("FibreSeek Fiber Injection");
+    // Composite head of the FibreSeek 3.
+    def = this->add("fibreseek_fiber_diameter", coFloat);
+    def->label = L("Fiber diameter");
+    def->tooltip = L("Diameter of the fiber filament. The matrix flow fills the rest of the line around it.");
+    def->category = L("Continuous fiber");
+    def->sidetext = "mm";
+    def->min = 0;
     def->mode = comAdvanced;
-    def->set_default_value(new ConfigOptionFloat(54.8));
+    def->set_default_value(new ConfigOptionFloat(0.25));
 
     def = this->add("fibreseek_restart_feed", coFloat);
-    def->label = L("FibreSeek restart feed");
-    def->tooltip = L("Fiber length (U) fed at the start of every fiber segment to push the tail through.");
-    def->category = L("FibreSeek Fiber Injection");
+    def->label = L("Fiber restart length");
+    def->tooltip = L("Fiber fed at the start of each strand to bring its end from the blade to the nozzle tip.");
+    def->category = L("Continuous fiber");
+    def->sidetext = "mm";
+    def->min = 0;
     def->mode = comAdvanced;
-    def->set_default_value(new ConfigOptionFloat(55.0));
+    def->set_default_value(new ConfigOptionFloat(55.));
 
-    def = this->add("fibreseek_retract_length", coFloat);
-    def->label = L("FibreSeek retract (V)");
-    def->tooltip = L("Matrix-axis retract emitted at the end of a fiber segment.");
-    def->category = L("FibreSeek Fiber Injection");
+    def = this->add("fibreseek_cut_distance", coFloat);
+    def->label = L("Fiber cut distance");
+    def->tooltip = L("Distance between the blade and the point where the end of the fiber is laid. The fiber is cut this long before the end of a strand, and the rest is laid by the moving nozzle.");
+    def->category = L("Continuous fiber");
+    def->sidetext = "mm";
+    def->min = 0;
     def->mode = comAdvanced;
-    def->set_default_value(new ConfigOptionFloat(1.0));
+    def->set_default_value(new ConfigOptionFloat(58.));
 
-    def = this->add("fibreseek_toolchange_retract_length", coFloat);
-    def->label = L("FibreSeek tool-change retract (V)");
-    def->tooltip = L("Matrix-axis retract emitted when switching away from the fiber tool.");
-    def->category = L("FibreSeek Fiber Injection");
+    def = this->add("fibreseek_contact_radius", coFloat);
+    def->label = L("Nozzle contact radius");
+    def->tooltip = L("The fiber touches down this far behind the nozzle. The nozzle runs ahead by this distance and swings around the touchdown point at corners.");
+    def->category = L("Continuous fiber");
+    def->sidetext = "mm";
+    def->min = 0;
     def->mode = comAdvanced;
-    def->set_default_value(new ConfigOptionFloat(4.0));
+    def->set_default_value(new ConfigOptionFloat(1.2));
+
+    def = this->add("fibreseek_contact_radius_after_cut", coFloat);
+    def->label = L("Nozzle contact radius after the cut");
+    def->tooltip = L("Distance between the nozzle and the touchdown point once the fiber is cut and no longer fed.");
+    def->category = L("Continuous fiber");
+    def->sidetext = "mm";
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(1.8));
 
     def = this->add("fibreseek_matrix_prime", coFloat);
-    def->label = L("FibreSeek matrix prime (V)");
-    def->tooltip = L("Matrix feed emitted at the start of a fiber segment before the first deposit move.");
-    def->category = L("FibreSeek Fiber Injection");
+    def->label = L("Matrix prime length");
+    def->tooltip = L("Plastic fed by the composite head when it lands at the start of a strand.");
+    def->category = L("Continuous fiber");
+    def->sidetext = "mm";
+    def->min = 0;
     def->mode = comAdvanced;
-    def->set_default_value(new ConfigOptionFloat(4.0));
+    def->set_default_value(new ConfigOptionFloat(1.));
 
-    def = this->add("fibreseek_part_fan_port", coInt);
-    def->label = L("FibreSeek part fan port");
-    def->tooltip = L("P value for the part-cooling fan in M106 P<n> S<speed> commands.");
-    def->category = L("FibreSeek Fiber Injection");
+    def = this->add("fibreseek_retract_length", coFloat);
+    def->label = L("Matrix retraction length");
+    def->tooltip = L("Plastic pulled back by the composite head at the end of a strand.");
+    def->category = L("Continuous fiber");
+    def->sidetext = "mm";
+    def->min = 0;
     def->mode = comAdvanced;
-    def->set_default_value(new ConfigOptionInt(1));
+    def->set_default_value(new ConfigOptionFloat(1.));
 
-    def = this->add("fibreseek_min_arc_radius", coFloat);
-    def->label = L("FibreSeek min arc radius");
-    def->tooltip = L("Minimum bend radius in mm for continuous fiber spans. Sharp toolpath corners are blended into chords of at least this radius so the tow never kinks.");
-    def->category = L("FibreSeek Fiber Injection");
+    def = this->add("fibreseek_toolchange_retract_length", coFloat);
+    def->label = L("Matrix retraction length on tool change");
+    def->tooltip = L("Plastic pulled back before the composite head is parked. It is fed again at the start of the next strand.");
+    def->category = L("Continuous fiber");
+    def->sidetext = "mm";
+    def->min = 0;
     def->mode = comAdvanced;
-    def->set_default_value(new ConfigOptionFloat(4.0));
-
-    def = this->add("fibreseek_max_arc_segment_length", coFloat);
-    def->label = L("FibreSeek max arc segment length");
-    def->tooltip = L("Maximum chord length in mm used to approximate a blended corner. Longer segments are treated as straight moves.");
-    def->category = L("FibreSeek Fiber Injection");
-    def->mode = comAdvanced;
-    def->set_default_value(new ConfigOptionFloat(8.0));
+    def->set_default_value(new ConfigOptionFloat(4.));
 
     def          = this->add("pellet_modded_printer", coBool);
     def->label   = L("Pellet Modded Printer");
@@ -6237,6 +6232,59 @@ void PrintConfigDef::init_fff_params()
     def->max_literal = 10;
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloatOrPercent(0., false));
+
+    def = this->add("fiber_perimeters", coInt);
+    def->label = L("Fiber perimeters");
+    def->category = L("Strength");
+    def->tooltip = L("Number of continuous fiber loops laid inside the plastic walls, along the outline and around holes. "
+                     "Loops that are too short, turn too tightly or are not supported by the layer below are printed as plastic infill. "
+                     "The layers of the top and bottom shells contain no fiber.\n"
+                     "This needs a printer with a continuous fiber head.");
+    def->min = 0;
+    def->max = 20;
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionInt(0));
+
+    def = this->add("fiber_line_width", coFloat);
+    def->label = L("Fiber line width");
+    def->category = L("Strength");
+    def->tooltip = L("Width of a line of fiber and matrix.");
+    def->sidetext = "mm";
+    def->min = 0.5;
+    def->max = 1.5;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.8));
+
+    def = this->add("fiber_corner_radius", coFloat);
+    def->label = L("Fiber corner radius");
+    def->category = L("Strength");
+    def->tooltip = L("Corners of fiber perimeters are rounded to this radius where there is room. A single corner of up to 100 degrees "
+                     "between two straight lines stays sharp where it cannot be rounded.");
+    def->sidetext = "mm";
+    def->min = 3.2;
+    def->max = 50;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(5.));
+
+    def = this->add("fiber_speed", coFloat);
+    def->label = L("Fiber");
+    def->category = L("Speed");
+    def->tooltip = L("Speed of fiber on straight lines.");
+    def->sidetext = "mm/s";
+    def->min = 1;
+    def->max = 40;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(30.));
+
+    def = this->add("fiber_corner_speed", coFloat);
+    def->label = L("Fiber corners");
+    def->category = L("Speed");
+    def->tooltip = L("Speed of fiber at the start of a strand and around corners.");
+    def->sidetext = "mm/s";
+    def->min = 1;
+    def->max = 8;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(3.));
 
     def = this->add("infill_wall_overlap", coPercent);
     def->label = L("Infill/wall overlap");
@@ -11473,6 +11521,9 @@ void PrintConfigDef::handle_legacy(t_config_option_key &opt_key, std::string &va
         "belt_slice_rotation_global", "preslice_remap_x", "preslice_remap_y", "preslice_remap_z", "preslice_remap_global",
         "belt_support_z_offset_mode", "first_layer_plane", "first_layer_plane_offset",
         "belt_preslice_global", "gcode_back_transform", "belt_support_floor_mode", "first_layer_plane_thickness",
+        // Fiber moves are planned as whole strands instead of converted from plastic moves.
+        "fibreseek_fiber_tool", "fibreseek_fiber_per_mm", "fibreseek_matrix_ratio", "fibreseek_tail_length",
+        "fibreseek_part_fan_port", "fibreseek_min_arc_radius", "fibreseek_max_arc_segment_length",
     };
 
     if (ignore.find(opt_key) != ignore.end()) {

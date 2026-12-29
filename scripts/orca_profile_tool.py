@@ -204,6 +204,9 @@ OBSOLETE_KEYS = {
     "preslice_remap_global", "belt_support_z_offset_mode", "first_layer_plane",
     "first_layer_plane_offset", "belt_preslice_global", "gcode_back_transform",
     "belt_support_floor_mode", "first_layer_plane_thickness",
+    # Fiber moves are planned as whole strands instead of converted from plastic moves.
+    "fibreseek_fiber_tool", "fibreseek_fiber_per_mm", "fibreseek_matrix_ratio", "fibreseek_tail_length",
+    "fibreseek_part_fan_port", "fibreseek_min_arc_radius", "fibreseek_max_arc_segment_length",
 }
 
 # Keys renamed at some point, whose old and new spellings must never co-exist:

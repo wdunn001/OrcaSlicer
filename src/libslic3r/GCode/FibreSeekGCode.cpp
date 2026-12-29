@@ -2,12 +2,14 @@
 
 #include "libslic3r/Exception.hpp"
 #include "libslic3r/I18N.hpp"
+#include "libslic3r/PrintConfig.hpp"
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -16,6 +18,12 @@ namespace Slic3r {
 namespace {
 
 constexpr double FIBRESEEK_EPS = 1e-9;
+
+// Ports of M106.
+constexpr int PLASTIC_FAN = 1;
+constexpr int FIBER_FAN   = 2;
+
+constexpr const char *HIDDEN_FIBER_LINE = ";FIBER|";
 
 std::string trim_copy(const std::string &s)
 {
@@ -131,7 +139,7 @@ class FibreSeekTransformer
 public:
     explicit FibreSeekTransformer(const FibreSeekOptions &options) : m_opt(options), m_current_tool(options.initial_tool) {}
 
-    std::string run(const std::string &input)
+    std::string run(const std::string &input, std::vector<size_t> *new_lines)
     {
         std::vector<std::string> lines;
         {
@@ -186,10 +194,17 @@ public:
             m_out.push_back("M191 S0");
         }
 
-        for (const std::string &line : lines)
+        for (const std::string &line : lines) {
             process_line(line);
+            if (new_lines != nullptr)
+                new_lines->push_back(m_out.size());
+        }
 
         close_section();
+        if (m_strands > 0) {
+            m_out.push_back("; fiber strands = " + std::to_string(m_strands));
+            m_out.push_back("; fiber used [mm] = " + format_number(m_fiber_length, 2));
+        }
 
         std::string result;
         for (const std::string &l : m_out) {
@@ -208,6 +223,18 @@ private:
     double m_cur_z = 0.0;
     double m_last_f = 0.0;
     int    m_current_tool;
+    bool   m_z_known = false;
+    // After a tool change the nozzle stays up until the next move that feeds material.
+    bool   m_lifted = false;
+    bool   m_moved_since_change = false;
+    // The input relies on m_last_f, but a move in between was dropped or added.
+    bool   m_feedrate_changed = false;
+    bool   m_plastic_retracted = false;
+    bool   m_plastic_used = false;
+    bool   m_matrix_fed = false;
+    double m_part_fan_speed = 0.0;
+    int    m_strands = 0;
+    double m_fiber_length = 0.0;
     bool   m_relative_e = true;
     double m_last_abs_e = 0.0;
     bool   m_absolute_xyz = true;
@@ -219,7 +246,7 @@ private:
     std::string m_open_section;
     std::string m_current_role;
 
-    bool is_fiber_tool(int tool) const { return tool == m_opt.fiber_tool; }
+    static bool is_fiber_tool(int tool) { return tool == FIBRESEEK_FIBER_TOOL; }
 
     void emit_line(const std::string &line) { m_out.push_back(line); }
 
@@ -228,6 +255,8 @@ private:
         if (role == "Outer wall")
             return "Inset XP";
         if (role == "Overhang wall")
+            return "Inset XP";
+        if (role == "Fiber wall")
             return "Inset XF";
         if (role == "Inner wall")
             return "Inset 0";
@@ -307,7 +336,6 @@ private:
             const double z = std::strtod(t.c_str() + 3, nullptr);
             m_out.push_back("; LAYER:" + std::to_string(m_layer_index) + " [" + format_number(z, 3) + "]");
             m_expect_layer_z = false;
-            m_cur_z = z;
             return;
         }
         if (starts_with(t, ";HEIGHT:"))
@@ -361,9 +389,15 @@ private:
             return;
         }
         if (cmd.letter == 'M' && cmd.number == 107) {
-            const auto& knobs = m_opt.knobs_for_z(m_cur_z);
-            const int port = knobs.part_fan_port >= 0 ? knobs.part_fan_port : m_opt.part_fan_port;
-            emit_line("M106 P" + std::to_string(port) + " S0");
+            m_part_fan_speed = 0.0;
+            emit_fan(PLASTIC_FAN, 0.0);
+            return;
+        }
+        if (cmd.letter == 'M' && cmd.number == 1001) {
+            lower_nozzle();
+            ensure_section_open();
+            ++ m_strands;
+            emit_line(line);
             return;
         }
         if (cmd.letter == 'T') {
@@ -381,53 +415,140 @@ private:
         emit_line(line);
     }
 
-    void rewrite_fan(const ParsedCommand &cmd, const std::string &line, const std::string &comment)
+    void emit_fan(int port, double speed, const std::string &comment = {})
     {
-        if (find_word(cmd, 'P') != nullptr) {
-            emit_line(line);
-            return;
-        }
-        const GWord *s = find_word(cmd, 'S');
-        const double speed = s != nullptr ? s->value : 0.0;
-        const auto& knobs = m_opt.knobs_for_z(m_cur_z);
-        const int port = knobs.part_fan_port >= 0 ? knobs.part_fan_port : m_opt.part_fan_port;
-        std::string out = "M106 P" + std::to_string(port) + " S" + format_number(speed, 0);
-        if (! comment.empty())
-            out += " " + comment;
-        emit_line(out);
+        emit_line("M106 P" + std::to_string(port) + " S" + format_number(speed, 0) + (comment.empty() ? "" : " " + comment));
     }
 
+    void rewrite_fan(const ParsedCommand &cmd, const std::string &line, const std::string &comment)
+    {
+        const GWord *p     = find_word(cmd, 'P');
+        const GWord *s     = find_word(cmd, 'S');
+        const double speed = s != nullptr ? s->value : 0.0;
+        if (p == nullptr || int(p->value) == PLASTIC_FAN)
+            m_part_fan_speed = speed;
+        if (p != nullptr)
+            emit_line(line);
+        else
+            emit_fan(PLASTIC_FAN, speed, comment);
+    }
+
+    static void emit_temperature(std::vector<std::string> &out, const char *command, int temperature, int tool)
+    {
+        if (temperature > 0)
+            out.push_back(std::string(command) + " S" + std::to_string(temperature) + " T" + std::to_string(tool));
+    }
+
+    void clean_nozzle(bool wait_at_brush, int temperature, int tool)
+    {
+        emit_line("MOVE_TO_BRUSH_STATION");
+        if (wait_at_brush)
+            emit_temperature(m_out, "M109", temperature, tool);
+        emit_line("CLEAN_NOZZLE");
+        emit_line("MOVE_OUT_BRUSH_STATION");
+    }
+
+    // The same commands in the same order as Rocket Slicer. The T macros raise the nozzle by another 4 mm, go to
+    // the tool switch and return to the height they were called at. The brush macros leave the nozzle at the back.
     void handle_tool_change(int new_tool)
     {
+        if (new_tool != FIBRESEEK_FIBER_TOOL && new_tool != FIBRESEEK_PLASTIC_TOOL)
+            throw SlicingError(_u8L("This printer has one fiber and one plastic extruder. Use only the first two filaments."));
         close_section();
+        const std::string select = "T" + std::to_string(new_tool);
         if (new_tool == m_current_tool) {
-            m_out.push_back("T" + std::to_string(new_tool));
+            emit_line(select);
             return;
         }
-        const bool new_is_fiber = is_fiber_tool(new_tool);
-        const int  new_temp     = new_is_fiber ? m_opt.fiber_temperature : m_opt.plastic_temperature;
-        const bool old_is_fiber = is_fiber_tool(m_current_tool);
+        const bool        first     = m_current_tool < 0;
+        const bool        lift      = ! first && m_z_known;
+        const std::string lift_line = "G0 Z" + format_number(m_cur_z + m_opt.toolchange_lift, 3) + " F600";
 
-        m_out.push_back("; Start change extruder");
-        m_out.push_back("M400");
-        // Heat the incoming tool, drop the outgoing tool to standby, wait for
-        // the incoming nozzle, then switch and wipe it at the brush station.
-        if (new_temp > 0)
-            m_out.push_back("M104 S" + std::to_string(new_temp) + " T" + std::to_string(new_tool));
-        if (m_current_tool >= 0) {
-            const int old_temp = old_is_fiber ? m_opt.fiber_temperature : m_opt.plastic_temperature;
-            if (old_temp > 0)
-                m_out.push_back("M104 S" + std::to_string(m_opt.standby_temperature) + " T" + std::to_string(m_current_tool));
+        emit_line("; Start change extruder");
+        emit_line("M400");
+        if (is_fiber_tool(new_tool)) {
+            const std::string select_fiber = select + " ; switch extruder type to:FIBER";
+            if (first) {
+                emit_temperature(m_out, "M104", m_opt.plastic_standby_temperature, FIBRESEEK_PLASTIC_TOOL);
+                emit_fan(PLASTIC_FAN, 255.0);
+                emit_temperature(m_out, "M109", m_opt.fiber_temperature, new_tool);
+                emit_fan(PLASTIC_FAN, 0.0);
+                emit_line(select_fiber);
+                clean_nozzle(false, 0, new_tool);
+            } else {
+                emit_temperature(m_out, "M104", m_opt.fiber_temperature, new_tool);
+                emit_temperature(m_out, "M104", m_opt.plastic_standby_temperature, FIBRESEEK_PLASTIC_TOOL);
+                emit_fan(PLASTIC_FAN, 255.0);
+                if (m_plastic_used && m_relative_e) {
+                    emit_line("G1 F900 E-" + format_number(m_opt.plastic_toolchange_retract, 3));
+                    m_plastic_retracted = true;
+                }
+                if (lift)
+                    emit_line(lift_line);
+                clean_nozzle(false, 0, new_tool);
+                emit_line(select_fiber);
+                emit_fan(FIBER_FAN, 255.0);
+                emit_temperature(m_out, "M109", m_opt.fiber_temperature, new_tool);
+                emit_fan(PLASTIC_FAN, 0.0);
+            }
+        } else {
+            const std::string select_plastic = select + " ; switch extruder type to:PLASTIC";
+            if (first) {
+                emit_temperature(m_out, "M109", m_opt.plastic_temperature, new_tool);
+                emit_line(select_plastic);
+                clean_nozzle(false, 0, new_tool);
+            } else {
+                emit_temperature(m_out, "M104", m_opt.plastic_temperature, new_tool);
+                emit_temperature(m_out, "M104", m_opt.fiber_standby_temperature, FIBRESEEK_FIBER_TOOL);
+                if (m_matrix_fed)
+                    emit_line("G1 F600 V-" + format_number(m_opt.matrix_toolchange_retract, 3));
+                if (lift)
+                    emit_line(lift_line);
+                emit_line(select_plastic);
+                emit_fan(PLASTIC_FAN, 255.0);
+                clean_nozzle(true, m_opt.plastic_temperature, new_tool);
+                emit_fan(FIBER_FAN, 0.0);
+                if (m_part_fan_speed != 255.0)
+                    emit_fan(PLASTIC_FAN, m_part_fan_speed);
+            }
         }
-        if (new_temp > 0)
-            m_out.push_back("M109 S" + std::to_string(new_temp) + " T" + std::to_string(new_tool));
-        m_out.push_back("T" + std::to_string(new_tool) + " ; switch extruder type to:" +
-                        (new_is_fiber ? "FIBER" : "PLASTIC"));
-        m_out.push_back("MOVE_TO_BRUSH_STATION");
-        m_out.push_back("CLEAN_NOZZLE");
-        m_out.push_back("MOVE_OUT_BRUSH_STATION");
-        m_out.push_back("; End change extruder");
-        m_current_tool = new_tool;
+        emit_line("; End change extruder");
+        m_current_tool       = new_tool;
+        m_lifted             = true;
+        m_moved_since_change = false;
+        m_matrix_fed         = false;
+        m_feedrate_changed   = true;
+    }
+
+    // End the travel after a tool change, which Rocket Slicer does at the height of the tool change.
+    void lower_nozzle()
+    {
+        if (! m_lifted)
+            return;
+        m_lifted = false;
+        if (m_z_known) {
+            if (! m_moved_since_change)
+                emit_line("G0 X" + format_number(m_cur_x, 3) + " Y" + format_number(m_cur_y, 3) + " F30000");
+            emit_line("G0 Z" + format_number(m_cur_z, 3) + " F600");
+        }
+        if (m_plastic_retracted && ! is_fiber_tool(m_current_tool)) {
+            emit_line("G1 F900 E" + format_number(m_opt.plastic_toolchange_retract, 3));
+            m_plastic_retracted = false;
+        }
+        m_feedrate_changed = true;
+    }
+
+    // `line` without the words in `letters`, or nothing if only a speed is left.
+    static std::string without_words(const ParsedCommand &cmd, const char *letters)
+    {
+        std::string out = "G" + std::to_string(cmd.number);
+        bool        moves = false;
+        for (const GWord &w : cmd.words)
+            if (std::strchr(letters, w.letter) == nullptr) {
+                out += " " + std::string(1, w.letter) + format_number(w.value, 5);
+                moves |= w.letter != 'F';
+            }
+        return moves ? out : std::string();
     }
 
     void handle_move(const ParsedCommand &cmd, const std::string &raw_line)
@@ -457,22 +578,48 @@ private:
             }
         }
 
+        const GWord *uw = find_word(cmd, 'U');
+        const GWord *vw = find_word(cmd, 'V');
+        if ((uw != nullptr || vw != nullptr) && ! is_fiber_tool(m_current_tool))
+            throw SlicingError(_u8L("The G-code feeds fiber while the plastic extruder is active."));
+        if (uw != nullptr)
+            m_fiber_length += uw->value;
+        m_matrix_fed |= vw != nullptr && vw->value > 0.0;
+
         std::string out_line = raw_line;
         if (has_e && is_fiber_tool(m_current_tool)) {
-            // The converter sees finished moves one at a time. Laying fiber needs a whole strand: the cut
-            // has to fall before the end of the path so that the severed tail can still be laid down.
+            // Ordinary extrusions cannot be turned into fiber here, one move at a time: the cut has to fall before the end
+            // of a strand so that the severed tail can still be laid down. Only planned strands are fiber.
             if (e_delta > FIBRESEEK_EPS)
-                throw SlicingError(_u8L("This print uses the continuous fiber extruder, and printing fiber is not supported yet. "
-                                        "Assign all features to the plastic extruder and slice again."));
+                throw SlicingError(_u8L("Walls, infill or supports are assigned to the continuous fiber extruder, which can only print fiber perimeters. "
+                                        "Assign them to the plastic extruder and slice again."));
             // Fiber is never retracted. Keep only the words of a wiping move that move the head.
-            out_line = "G1";
-            for (const GWord &w : cmd.words)
-                if (w.letter != 'E')
-                    out_line += " " + std::string(1, w.letter) + format_number(w.value, 5);
-            if (xw == nullptr && yw == nullptr && zw == nullptr)
-                return;
+            out_line = without_words(cmd, "E");
         }
 
+        const bool feeds = (has_e && e_delta > FIBRESEEK_EPS) || (uw != nullptr && uw->value > 0.0) || (vw != nullptr && vw->value > 0.0);
+        if (m_lifted && feeds)
+            lower_nozzle();
+        else if (m_lifted && m_absolute_xyz && zw != nullptr)
+            // lower_nozzle() goes to this height later.
+            out_line = without_words(cmd, is_fiber_tool(m_current_tool) ? "ZE" : "Z");
+        m_z_known |= zw != nullptr && m_absolute_xyz;
+        m_moved_since_change |= xw != nullptr || yw != nullptr;
+        if (out_line.empty()) {
+            m_feedrate_changed = true;
+            m_cur_x = x; m_cur_y = y; m_cur_z = z;
+            return;
+        }
+        if (fw != nullptr)
+            m_feedrate_changed = false;
+        else if (m_feedrate_changed && m_last_f > 0.0) {
+            std::string comment;
+            out_line = split_code_comment(out_line, comment) + " F" + format_number(m_last_f, 3) + (comment.empty() ? "" : " " + comment);
+            m_feedrate_changed = false;
+        }
+
+        if (has_e && e_delta > FIBRESEEK_EPS)
+            m_plastic_used = true;
         const double plastic_dist = std::hypot(x - m_cur_x, y - m_cur_y);
         if (has_e && e_delta > FIBRESEEK_EPS && plastic_dist > FIBRESEEK_EPS) {
             ensure_section_open();
@@ -584,10 +731,75 @@ private:
 
 } // namespace
 
-std::string fibreseek_transform_gcode(const std::string &input, const FibreSeekOptions &options)
+std::string fibreseek_transform_gcode(const std::string &input, const FibreSeekOptions &options, std::vector<size_t> *new_lines)
 {
+    if (new_lines != nullptr)
+        new_lines->clear();
     FibreSeekTransformer transformer(options);
-    return transformer.run(input);
+    return transformer.run(input, new_lines);
+}
+
+FiberStrandSettings fiber_strand_settings(const PrintConfig &config)
+{
+    FiberStrandSettings settings;
+    settings.restart_length           = config.fibreseek_restart_feed.value;
+    settings.cut_distance             = config.fibreseek_cut_distance.value;
+    settings.contact_radius           = config.fibreseek_contact_radius.value;
+    settings.contact_radius_after_cut = config.fibreseek_contact_radius_after_cut.value;
+    settings.matrix_prime             = config.fibreseek_matrix_prime.value;
+    settings.matrix_retract           = config.fibreseek_retract_length.value;
+    return settings;
+}
+
+std::string hide_fiber_gcode(const std::string &gcode)
+{
+    std::string out;
+    for (size_t begin = 0; begin < gcode.size();) {
+        const size_t end = std::min(gcode.find('\n', begin), gcode.size());
+        out += HIDDEN_FIBER_LINE;
+        // Keep tags in the hidden lines from being recognized as well.
+        if (gcode[begin] == ';') {
+            out += '#';
+            ++ begin;
+        }
+        out.append(gcode, begin, end - begin);
+        out += '\n';
+        begin = end + 1;
+    }
+    return out;
+}
+
+std::string reveal_fiber_gcode(std::string gcode)
+{
+    if (gcode.find(HIDDEN_FIBER_LINE) == std::string::npos)
+        return gcode;
+    const size_t prefix_length = std::char_traits<char>::length(HIDDEN_FIBER_LINE);
+    std::string  out, feedrate;
+    bool         in_fiber = false;
+    for (size_t begin = 0; begin < gcode.size();) {
+        const size_t end    = std::min(gcode.find('\n', begin), gcode.size());
+        std::string  line   = gcode.substr(begin, end - begin);
+        begin               = end + 1;
+        const bool   hidden = starts_with(line, HIDDEN_FIBER_LINE);
+        if (in_fiber && ! hidden && ! feedrate.empty())
+            out += "G1 F" + feedrate + "\n";
+        in_fiber = hidden;
+        if (hidden) {
+            line.erase(0, prefix_length);
+            if (! line.empty() && line.front() == '#')
+                line.front() = ';';
+        } else {
+            std::string   comment;
+            ParsedCommand cmd;
+            if (parse_command(split_code_comment(line, comment), cmd) && cmd.letter == 'G' && cmd.number <= 3)
+                if (const GWord *f = find_word(cmd, 'F'))
+                    feedrate = format_number(f->value, 3);
+        }
+        out += line + "\n";
+    }
+    if (in_fiber && ! feedrate.empty())
+        out += "G1 F" + feedrate + "\n";
+    return out;
 }
 
 } // namespace Slic3r

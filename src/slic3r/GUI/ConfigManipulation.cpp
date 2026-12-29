@@ -792,6 +792,14 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     const bool gcf_is_marlin_firmware = gcflavor == GCodeFlavor::gcfMarlinFirmware;
     const bool gcf_is_klipper = is_klipper_gcode_flavor(gcflavor);
 
+    const bool     has_fiber_head = gcflavor == GCodeFlavor::gcfFibreSeek;
+    const wxString fiber_reason   = has_fiber_head ? _L("Set the number of fiber perimeters to edit this setting.") :
+                                                     _L("This setting requires a printer with a continuous fiber head.");
+    // A leftover number of loops has to stay visible, as it makes the print invalid.
+    toggle_line("fiber_perimeters", has_fiber_head || config->opt_int("fiber_perimeters") > 0, -1, fiber_reason);
+    for (const char *key : {"fiber_line_width", "fiber_corner_radius", "fiber_speed", "fiber_corner_speed"})
+        toggle_line(key, has_fiber_head && config->opt_int("fiber_perimeters") > 0, -1, fiber_reason);
+
     // Belt printer: detect early since it affects multiple toggle decisions below.
     // `is_belt_tilted` is the stricter test that mirrors PrintObject::has_belt_brim():
     // only a tilted belt gets the belt-plane brim, while a belt printer with no

@@ -13,6 +13,7 @@
 #include "GCode/PressureEqualizer.hpp"
 #include "GCode/SmallAreaInfillFlowCompensator.hpp"
 #include "GCode/CoolingBuffer.hpp"
+#include "GCode/FiberGCodeCheck.hpp"
 #include "GCode/FibreSeekGCode.hpp"
 #include "GCode/AdaptivePAProcessor.hpp"
 #include "CustomGCode.hpp"
@@ -2949,6 +2950,16 @@ static void set_mass_locator(GCodeProcessor &processor, const Print &print)
     processor.set_mass_locator(std::move(locate), std::move(object_masses));
 }
 
+static bool has_fiber_strands(const Print &print)
+{
+    for (const PrintObject *object : print.objects())
+        for (const Layer *layer : object->layers())
+            for (const LayerRegion *region : layer->regions())
+                if (!region->fiber_strands.empty())
+                    return true;
+    return false;
+}
+
 void GCode::do_export(Print* print, const char* path, GCodeProcessorResult* result, ThumbnailsGeneratorCallback thumbnail_cb)
 {
     PROFILE_CLEAR();
@@ -3189,57 +3200,36 @@ void GCode::do_export(Print* print, const char* path, GCodeProcessorResult* resu
                 input.append(buf, n);
             std::fclose(fp);
         }
+        const PrintConfig &config = print->config();
+        const auto tool_temperature = [this, &config](int tool) {
+            const size_t index = get_filament_config_index(tool);
+            return index < config.nozzle_temperature.size() ? int(config.nozzle_temperature.get_at(index)) : 0;
+        };
         FibreSeekOptions options;
-        options.fiber_tool                    = print->config().fibreseek_fiber_tool.value;
-        options.initial_tool                  = m_writer.multiple_extruders ? -1 : 0;
-        options.part_fan_port                 = print->config().fibreseek_part_fan_port.value;
-        // Setting Overrides resolve into per-layer-range DynamicPrintConfigs; carry their
-        // fibreseek knob values into Z-keyed bands. Bands outside every override fall back to globals.
-        {
-            const auto &base_cfg = print->config();
-            std::vector<FibreSeekOptions::LayerBand> bands;
-            for (const PrintObject *obj : print->objects()) {
-                if (obj == nullptr)
-                    continue;
-                const PrintObjectRegions *regions = obj->shared_regions();
-                if (regions == nullptr)
-                    continue;
-                for (const auto &lr : regions->layer_ranges) {
-                    if (lr.config == nullptr)
-                        continue;
-                    FibreSeekOptions::LayerKnobs knobs;
-                    bool any = false;
-                    if (const ConfigOptionInt *o = lr.config->option<ConfigOptionInt>("fibreseek_part_fan_port")) {
-                        if (o->value != base_cfg.fibreseek_part_fan_port.value) {
-                            knobs.part_fan_port = o->value;
-                            any = true;
-                        }
-                    }
-                    if (!any)
-                        continue;
-                    bands.push_back({static_cast<double>(lr.layer_height_range.first),
-                                     static_cast<double>(lr.layer_height_range.second),
-                                     knobs});
+        options.initial_tool             = m_writer.multiple_extruders ? -1 : 0;
+        options.fiber_temperature        = tool_temperature(FIBRESEEK_FIBER_TOOL);
+        options.plastic_temperature      = tool_temperature(FIBRESEEK_PLASTIC_TOOL);
+        options.matrix_toolchange_retract = config.fibreseek_toolchange_retract_length.value;
+        std::string         transformed;
+        std::vector<size_t> new_lines;
+        try {
+            transformed = fibreseek_transform_gcode(input, options, &new_lines);
+            if (has_fiber_strands(*print)) {
+                FiberHead head;
+                head.contact_radius           = config.fibreseek_contact_radius.value;
+                head.contact_radius_after_cut = config.fibreseek_contact_radius_after_cut.value;
+                head.cut_distance             = config.fibreseek_cut_distance.value;
+                if (const std::vector<FiberViolation> violations = check_fiber_gcode(transformed, head); !violations.empty()) {
+                    for (const FiberViolation &violation : violations)
+                        BOOST_LOG_TRIVIAL(error) << "Fiber G-code check: R" << violation.rule << " line " << violation.line << ": " << violation.text;
+                    const FiberViolation &first = violations.front();
+                    throw SlicingError(Slic3r::format(
+                        // TRN %1% is the number of problems, %2% the number of a rule, %3% a line number, %4% an English description.
+                        _u8L("The G-code was not written because its continuous fiber could damage the print or the printer (%1% problems). "
+                             "The first one is rule R%2% on line %3%: %4%"),
+                        violations.size(), first.rule, first.line, first.text));
                 }
             }
-            std::sort(bands.begin(), bands.end(),
-                      [](const auto &a, const auto &b) { return a.z_min < b.z_min; });
-            if (bands.size() > 64)
-                bands.resize(64);
-            options.layer_bands = std::move(bands);
-        }
-        const ConfigOptionInts &nozzle_temps = print->config().nozzle_temperature;
-        auto tool_temperature = [&](int tool) -> int {
-            if (tool < 0)
-                return 0;
-            const size_t fi = get_filament_config_index((int) tool);
-            return fi < nozzle_temps.values.size() ? (int) nozzle_temps.get_at(fi) : 0;
-        };
-        options.fiber_temperature             = tool_temperature(options.fiber_tool);
-        options.plastic_temperature           = tool_temperature(options.fiber_tool == 0 ? 1 : 0);
-        std::string transformed;
-        try {
-            transformed = fibreseek_transform_gcode(input, options);
         } catch (...) {
             boost::nowide::remove(path_tmp.c_str());
             throw;
@@ -3248,6 +3238,15 @@ void GCode::do_export(Print* print, const char* path, GCodeProcessorResult* resu
             std::fwrite(transformed.data(), 1, transformed.size(), fp);
             std::fclose(fp);
         }
+        // The preview shows the text of the file next to the moves, which still count the lines of the input.
+        GCodeProcessorResult &processed = m_processor.result();
+        for (GCodeProcessorResult::MoveVertex &move : processed.moves)
+            if (move.gcode_id > 0 && move.gcode_id <= new_lines.size())
+                move.gcode_id = static_cast<unsigned int>(new_lines[move.gcode_id - 1]);
+        processed.lines_ends.clear();
+        for (size_t i = 0; i < transformed.size(); ++i)
+            if (transformed[i] == '\n')
+                processed.lines_ends.push_back(i + 1);
     }
 
     if (result != nullptr) {
@@ -4735,6 +4734,7 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
     {
         // Set initial extruder only after custom start G-code.
         // Ugly hack: Do not set the initial extruder if the extruder is primed using the MMU priming towers at the edge of the print bed.
+        file.write(this->fiber_priming_gcode(print));
         file.write(this->set_extruder(initial_extruder_id, 0.));
 
         // IMEX parallel modes only: emit PA for all secondary active tools.
@@ -5572,7 +5572,7 @@ void GCode::process_layers(
         );
     
     const auto output = tbb::make_filter<std::string, void>(slic3r_tbb_filtermode::serial_in_order,
-        [&output_stream](std::string s) { output_stream.write(s); }
+        [&output_stream](std::string s) { output_stream.write(reveal_fiber_gcode(std::move(s))); }
     );
 
     const auto fan_mover = tbb::make_filter<std::string, std::string>(slic3r_tbb_filtermode::serial_in_order,
@@ -5668,7 +5668,7 @@ void GCode::process_layers(
     );
     
     const auto output = tbb::make_filter<std::string, void>(slic3r_tbb_filtermode::serial_in_order,
-        [&output_stream](std::string s) { output_stream.write(s); }
+        [&output_stream](std::string s) { output_stream.write(reveal_fiber_gcode(std::move(s))); }
     );
 
     const auto fan_mover = tbb::make_filter<std::string, std::string>(slic3r_tbb_filtermode::serial_in_order,
@@ -8699,9 +8699,136 @@ LayerResult GCode::process_layer(
         gcode += insert_timelapse_gcode();
     }
 
+    gcode += hide_fiber_gcode(this->fiber_layer_gcode(layers, single_object_instance_idx));
+
     result.gcode = std::move(gcode);
     result.cooling_buffer_flush = object_layer || raft_layer || last_layer;
     return result;
+}
+
+// Tags for the preview.
+static std::string fiber_tags(const std::string &role, double width, double height)
+{
+    const auto tag = [](GCodeProcessor::ETags tag, const std::string &value) {
+        return ";" + GCodeProcessor::reserved_tag(tag, false) + value + "\n";
+    };
+    return tag(GCodeProcessor::ETags::Role, role) + tag(GCodeProcessor::ETags::Width, float_to_string_decimal_point(width, 3)) +
+           tag(GCodeProcessor::ETags::Height, float_to_string_decimal_point(height, 3));
+}
+
+// Settings of a strand with matrix filament for its layer height.
+static FiberStrandSettings strand_settings(const PrintConfig &config, size_t matrix_index, double line_width, double height)
+{
+    FiberStrandSettings settings = fiber_strand_settings(config);
+    settings.matrix_ratio        = fiber_matrix_ratio(line_width, height, config.fibreseek_fiber_diameter.value,
+                                                      config.filament_diameter.get_at(FIBRESEEK_FIBER_TOOL),
+                                                      config.filament_flow_ratio.get_at(matrix_index));
+    return settings;
+}
+
+// The strands of a layer with the tool changes to the fiber tool and back. The rest of the G-code generator keeps
+// to the plastic tool and does not notice the excursion, so this ends where it began.
+std::string GCode::fiber_layer_gcode(const std::vector<LayerToPrint> &layers, size_t single_object_instance_idx)
+{
+    const Vec2d       plate_offset = m_writer.get_xy_offset().cast<double>();
+    std::string       gcode;
+    for (const LayerToPrint &layer_to_print : layers) {
+        const Layer *layer = layer_to_print.object_layer;
+        if (layer == nullptr)
+            continue;
+        // Copies of an object share its layers.
+        const PrintInstances &instances = (layer_to_print.original_object != nullptr ? layer_to_print.original_object : layer->object())->instances();
+        for (size_t instance = 0; instance < instances.size(); ++instance) {
+            if (single_object_instance_idx != size_t(-1) && instance != single_object_instance_idx)
+                continue;
+            const Vec2d shift = unscale(instances[instance].shift) - plate_offset;
+            for (const LayerRegion *region : layer->regions()) {
+                if (region->fiber_strands.empty())
+                    continue;
+                const PrintRegionConfig &config   = region->region().config();
+                FiberStrandSettings      settings = strand_settings(m_config, get_filament_config_index(FIBRESEEK_FIBER_TOOL), config.fiber_line_width.value, layer->height);
+                settings.max_speed                = config.fiber_speed.value;
+                settings.max_speed_after_cut      = std::min(settings.max_speed_after_cut, settings.max_speed);
+                settings.start_speed = settings.min_speed = settings.curve_speed = std::min(config.fiber_corner_speed.value, settings.max_speed);
+                for (const Polyline &polyline : region->fiber_strands) {
+                    FiberStrand strand;
+                    strand.print_z = layer->print_z + m_config.z_offset.value;
+                    strand.closed  = true;
+                    for (const Point &point : polyline.points)
+                        strand.centerline.emplace_back(unscale(point) + shift);
+                    FiberStrandSettings strand_settings = settings;
+                    if (gcode.empty()) {
+                        gcode = "T" + std::to_string(FIBRESEEK_FIBER_TOOL) + "\n" +
+                                fiber_tags(ExtrusionEntity::role_to_string(erFiberPerimeter), config.fiber_line_width.value, layer->height);
+                        strand_settings.matrix_prime += m_config.fibreseek_toolchange_retract_length.value;
+                    }
+                    gcode += emit_fiber_strand(strand, strand_settings).gcode;
+                }
+            }
+        }
+    }
+    if (gcode.empty())
+        return gcode;
+    const Vec3d position = m_writer.get_position() - to_3d(plate_offset, 0.);
+    return gcode + "T" + std::to_string(FIBRESEEK_PLASTIC_TOOL) + "\n" +
+           fiber_tags(ExtrusionEntity::role_to_string(m_last_processor_extrusion_role), m_last_width, m_last_height) +
+           "G0 X" + float_to_string_decimal_point(position.x(), 3) + " Y" + float_to_string_decimal_point(position.y(), 3) + " F30000\n" +
+           "G0 Z" + float_to_string_decimal_point(position.z(), 3) + " F600\n";
+}
+
+// Before the first strand of a print, one strand is laid beside the part. It fills the nozzle with matrix filament.
+std::string GCode::fiber_priming_gcode(const Print &print)
+{
+    if (!has_fiber_strands(print))
+        return {};
+    const PrintConfig &config = print.config();
+    const Vec2d        plate_offset = m_writer.get_xy_offset().cast<double>();
+    const double       width  = 0.8;
+    const double       height = config.initial_layer_print_height.value;
+    FiberStrandSettings settings = strand_settings(config, get_filament_config_index(FIBRESEEK_FIBER_TOOL), width, height);
+    settings.matrix_prime += config.fibreseek_toolchange_retract_length.value;
+
+    // What the line has to stay clear of: the first layer with skirt and brim, and all that hangs over it.
+    BoundingBoxf occupied;
+    for (const Point &point : print.first_layer_convex_hull().points)
+        occupied.merge(unscale(point) - plate_offset);
+    for (const PrintObject *object : print.objects())
+        for (const PrintInstance &instance : object->instances())
+            for (const Layer *layer : object->layers())
+                for (const BoundingBox &bbox : layer->lslices_bboxes) {
+                    occupied.merge(unscale(Point(bbox.min + instance.shift)) - plate_offset);
+                    occupied.merge(unscale(Point(bbox.max + instance.shift)) - plate_offset);
+                }
+    // The nozzle runs past both ends of the line.
+    constexpr double MARGIN = 10., GAP = 4.;
+    const double length = std::max(80., settings.min_strand_length() + 1.);
+    const BoundingBoxf bed(config.printable_area.values);
+    const Vec2d        center = occupied.center();
+    const auto fits = [&](int axis) { return bed.max[axis] - bed.min[axis] >= length + 2. * MARGIN; };
+    // Along `axis`, with the other coordinate at `across`.
+    const auto line = [&](int axis, double across) {
+        const double begin = std::clamp(center[axis] - 0.5 * length, bed.min[axis] + MARGIN, bed.max[axis] - MARGIN - length);
+        Vec2d a, b;
+        a[axis] = begin;
+        b[axis] = begin + length;
+        a[1 - axis] = b[1 - axis] = across;
+        return std::vector<Vec2d>{a, b};
+    };
+    FiberStrand strand;
+    strand.print_z = height + config.z_offset.value;
+    for (int axis : {0, 1}) {
+        const int across = 1 - axis;
+        if (!fits(axis) || !strand.centerline.empty())
+            continue;
+        if (occupied.min[across] - GAP - MARGIN >= bed.min[across])
+            strand.centerline = line(axis, occupied.min[across] - GAP);
+        else if (occupied.max[across] + GAP + MARGIN <= bed.max[across])
+            strand.centerline = line(axis, occupied.max[across] + GAP);
+    }
+    if (strand.centerline.empty())
+        throw SlicingError(_u8L("There is no room on the bed for the line that primes the fiber extruder. Leave 14 mm free on one side of the print."));
+    return "T" + std::to_string(FIBRESEEK_FIBER_TOOL) + "\n" +
+           fiber_tags(ExtrusionEntity::role_to_string(erFiberPerimeter), width, height) + emit_fiber_strand(strand, settings).gcode;
 }
 
 void GCode::apply_print_config(const PrintConfig &print_config)

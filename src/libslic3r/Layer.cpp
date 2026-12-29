@@ -6,7 +6,9 @@
 #include "ExtrusionEntity.hpp"
 #include "ExtrusionEntityCollection.hpp"
 #include "Exception.hpp"
+#include "FiberPerimeters.hpp"
 #include "Flow.hpp"
+#include "GCode/FibreSeekGCode.hpp"
 #include "Polyline.hpp"
 #include "Print.hpp"
 #include "PrintConfig.hpp"
@@ -611,6 +613,47 @@ void Layer::make_perimeters()
 	        }
 	    }
     BOOST_LOG_TRIVIAL(trace) << "Generating perimeters for layer " << this->id() << " - Done";
+}
+
+void Layer::make_fiber_perimeters()
+{
+    const PrintConfig &print_config = m_object->print()->config();
+    const int          layers       = int(m_object->layer_count());
+    const int          index        = int(this->id()) - int(m_object->get_layer(0)->id());
+    // The composite head is lifted this much for a tool change, by the G-code and by the macros of the printer.
+    constexpr double TOOL_CHANGE_LIFT = 10.;
+
+    for (LayerRegion *layerm : m_regions) {
+        layerm->fiber_strands.clear();
+        const PrintRegionConfig &config = layerm->region().config();
+        if (print_config.gcode_flavor.value != gcfFibreSeek || config.fiber_perimeters.value <= 0 || layerm->is_spiral_vase_active() ||
+            this->print_z + TOOL_CHANGE_LIFT > print_config.printable_height.value)
+            continue;
+        // Plastic below and above.
+        if (index < std::max(1, config.bottom_shell_layers.value) || index >= layers - std::max(1, config.top_shell_layers.value))
+            continue;
+        // The fiber has to fit into the line with at least as much plastic around it.
+        const double fiber_area = 0.25 * PI * sqr(print_config.fibreseek_fiber_diameter.value);
+        if (config.fiber_line_width.value * this->height < 2. * fiber_area)
+            continue;
+
+        FiberPerimeterSettings settings;
+        settings.loops             = config.fiber_perimeters.value;
+        settings.line_width        = config.fiber_line_width.value;
+        settings.corner_radius     = config.fiber_corner_radius.value;
+        settings.strand            = fiber_strand_settings(print_config);
+        FiberPerimeters fiber      = plan_fiber_perimeters(union_ex(layerm->fill_no_overlap_expolygons), &this->lower_layer->lslices, settings);
+        if (fiber.strands.empty())
+            continue;
+        layerm->fiber_strands              = std::move(fiber.strands);
+        layerm->fill_no_overlap_expolygons = without_fiber(layerm->fill_no_overlap_expolygons, fiber.covered);
+        Surfaces fill;
+        for (const Surface &surface : layerm->fill_surfaces.surfaces)
+            for (ExPolygon &expolygon : without_fiber({surface.expolygon}, fiber.covered))
+                fill.emplace_back(surface, std::move(expolygon));
+        layerm->fill_surfaces.surfaces = std::move(fill);
+        layerm->fill_expolygons        = to_expolygons(layerm->fill_surfaces.surfaces);
+    }
 }
 
 void Layer::export_region_slices_to_svg(const char *path) const
