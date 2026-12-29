@@ -309,6 +309,8 @@ set(lisbslic3r_sources
     GCode/ExtrusionProcessor.hpp
     GCode/FanMover.cpp
     GCode/FanMover.hpp
+    GCode/FiberStrandEmitter.cpp
+    GCode/FiberStrandEmitter.hpp
     GCode/FibreSeekGCode.cpp
     GCode/FibreSeekGCode.hpp
     GCode/GCodeProcessor.cpp
