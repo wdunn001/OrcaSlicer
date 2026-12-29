@@ -55,7 +55,7 @@ static std::vector<GCodeFlavor> non_klipper_flavors()
 {
     std::vector<GCodeFlavor> flavors;
     for (const auto &[name, value] : ConfigOptionEnum<GCodeFlavor>::get_enum_values())
-        if (GCodeFlavor(value) != gcfKlipper)
+        if (!is_klipper_gcode_flavor(GCodeFlavor(value)))
             flavors.push_back(GCodeFlavor(value));
     return flavors;
 }
