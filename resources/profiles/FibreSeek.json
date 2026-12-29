@@ -1,13 +1,13 @@
 {
   "name": "FibreSeek",
   "url": "",
-  "version": "01.00.00.06",
+  "version": "01.00.00.07",
   "force_update": "0",
-  "description": "FibreSeek 3 continuous fiber composite printer configurations",
+  "description": "FibreSeeker 3 continuous fiber composite printer configurations",
   "machine_model_list": [
     {
-      "name": "FibreSeek 3",
-      "sub_path": "machine/FibreSeek 3.json"
+      "name": "FibreSeeker 3",
+      "sub_path": "machine/FibreSeeker 3.json"
     }
   ],
   "process_list": [
@@ -30,12 +30,12 @@
   ],
   "filament_list": [
     {
-      "name": "CFC PETG @FibreSeek 3",
-      "sub_path": "filament/CFC PETG @FibreSeek 3.json"
+      "name": "CFC PETG @FibreSeeker 3",
+      "sub_path": "filament/CFC PETG @FibreSeeker 3.json"
     },
     {
-      "name": "PETG Plastic @FibreSeek 3",
-      "sub_path": "filament/PETG Plastic @FibreSeek 3.json"
+      "name": "PETG Plastic @FibreSeeker 3",
+      "sub_path": "filament/PETG Plastic @FibreSeeker 3.json"
     }
   ],
   "machine_list": [
@@ -44,8 +44,8 @@
       "sub_path": "machine/fdm_fibreseek_common.json"
     },
     {
-      "name": "FibreSeek 3 (0.4 nozzle)",
-      "sub_path": "machine/FibreSeek 3 (0.4 nozzle).json"
+      "name": "FibreSeeker 3 (0.4 nozzle)",
+      "sub_path": "machine/FibreSeeker 3 (0.4 nozzle).json"
     }
   ]
 }

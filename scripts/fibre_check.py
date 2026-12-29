@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check G-code with continuous fiber for the FibreSeek 3 before it goes near a printer.
+"""Check G-code with continuous fiber for the FibreSeeker 3 before it goes near a printer.
 
     fibre_check.py [--rules orca|vendor] [--max-listed N] FILE...
 

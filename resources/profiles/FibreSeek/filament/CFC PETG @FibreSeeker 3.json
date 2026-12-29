@@ -1,6 +1,7 @@
 {
 	"type": "filament",
-	"name": "CFC PETG @FibreSeek 3",
+	"name": "CFC PETG @FibreSeeker 3",
+	"renamed_from": "CFC PETG @FibreSeek 3",
 	"from": "system",
 	"setting_id": "hV6uEcY1sJRpYuUs",
 	"filament_id": "OFnPKAir",
@@ -48,7 +49,7 @@
 		"10"
 	],
 	"compatible_printers": [
-		"FibreSeek 3 (0.4 nozzle)"
+		"FibreSeeker 3 (0.4 nozzle)"
 	],
 	"nozzle_temperature_initial_layer": [
 		"270"

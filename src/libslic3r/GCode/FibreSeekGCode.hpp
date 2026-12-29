@@ -14,7 +14,7 @@ class PrintConfig;
 constexpr int FIBRESEEK_FIBER_TOOL   = 0;
 constexpr int FIBRESEEK_PLASTIC_TOOL = 1;
 
-// Parameters of the FibreSeek 3 G-code dialect.
+// Parameters of the FibreSeeker 3 G-code dialect.
 struct FibreSeekOptions
 {
     // Tool that is active before the first T command, or -1 if the G-code always selects one.

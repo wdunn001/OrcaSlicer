@@ -15,7 +15,7 @@ namespace Slic3r {
 // - The blade sits upstream of the nozzle. When it cuts, the head still holds a piece of fiber that nothing
 //   can feed any more. The part pulls it out, so it has to be laid along the rest of the path.
 //
-// Lengths in mm, speeds in mm/s. The defaults are those of the FibreSeek 3 with its 0.7 mm composite nozzle.
+// Lengths in mm, speeds in mm/s. The defaults are those of the FibreSeeker 3 with its 0.7 mm composite nozzle.
 struct FiberStrandSettings
 {
     // Distance of the nozzle ahead of the point where the fiber touches down, before and after the cut.

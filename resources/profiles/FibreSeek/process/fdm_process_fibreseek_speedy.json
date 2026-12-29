@@ -33,7 +33,7 @@
 	"enable_support": "0",
 	"filename_format": "{input_filename_base}.gcode",
 	"compatible_printers": [
-		"FibreSeek 3 (0.4 nozzle)"
+		"FibreSeeker 3 (0.4 nozzle)"
 	],
 	"sparse_infill_filament_id": "2",
 	"fiber_perimeters": "1",

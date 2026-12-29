@@ -1,6 +1,7 @@
 {
 	"type": "filament",
-	"name": "PETG Plastic @FibreSeek 3",
+	"name": "PETG Plastic @FibreSeeker 3",
+	"renamed_from": "PETG Plastic @FibreSeek 3",
 	"from": "system",
 	"setting_id": "GkjoEbl2GZGMNxp5",
 	"filament_id": "OF98gMaA",
@@ -45,7 +46,7 @@
 		"10"
 	],
 	"compatible_printers": [
-		"FibreSeek 3 (0.4 nozzle)"
+		"FibreSeeker 3 (0.4 nozzle)"
 	],
 	"nozzle_temperature_initial_layer": [
 		"240"

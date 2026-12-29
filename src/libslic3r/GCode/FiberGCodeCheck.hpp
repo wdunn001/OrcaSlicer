@@ -24,7 +24,7 @@ struct FiberViolation
     std::string text;
 };
 
-// Check finished G-code with continuous fiber for the FibreSeek 3. This is the "orca" rule set of
+// Check finished G-code with continuous fiber for the FibreSeeker 3. This is the "orca" rule set of
 // scripts/fibre_check.py: it works out from the moves alone where the fiber ends up and knows nothing about
 // how the strands were planned or written. Keep the two in step.
 std::vector<FiberViolation> check_fiber_gcode(std::string_view gcode, const FiberHead &head = {});

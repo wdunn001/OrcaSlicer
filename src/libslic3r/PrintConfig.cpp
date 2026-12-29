@@ -5803,7 +5803,7 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionBool(false));
 
-    // Composite head of the FibreSeek 3.
+    // Composite head of the FibreSeeker 3.
     def = this->add("fibreseek_fiber_diameter", coFloat);
     def->label = L("Fiber diameter");
     def->tooltip = L("Diameter of the fiber filament. The matrix flow fills the rest of the line around it.");

@@ -1988,7 +1988,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionBool,                bbl_bed_temperature_gcode))
     ((ConfigOptionEnum<GCodeFlavor>,   gcode_flavor))
     ((ConfigOptionBool,                gcode_skip_config_block))
-    // Composite head of the FibreSeek 3.
+    // Composite head of the FibreSeeker 3.
     ((ConfigOptionFloat,                fibreseek_fiber_diameter))
     ((ConfigOptionFloat,                fibreseek_restart_feed))
     ((ConfigOptionFloat,                fibreseek_cut_distance))

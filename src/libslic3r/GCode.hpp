@@ -481,7 +481,7 @@ protected:
     virtual bool should_disable_arc_fitting() const
         { return ! m_writer.kinematics().supports_arc_moves(); }
 
-    // Continuous fiber of the FibreSeek 3, see FiberStrandEmitter.hpp.
+    // Continuous fiber of the FibreSeeker 3, see FiberStrandEmitter.hpp.
     std::string     fiber_layer_gcode(const std::vector<LayerToPrint> &layers, size_t single_object_instance_idx);
     std::string     fiber_priming_gcode(const Print &print);
 
