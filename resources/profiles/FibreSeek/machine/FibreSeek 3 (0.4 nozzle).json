@@ -6,7 +6,7 @@
   "setting_id": "DxpqeYwOudgrKj9z",
   "instantiation": "true",
   "printer_model": "FibreSeek 3",
-  "printer_variant": "0.4",
+  "printer_variant": "0.7+0.4",
   "default_print_profile": "fdm_process_fibreseek_fortified",
   "nozzle_diameter": [
     "0.7",
